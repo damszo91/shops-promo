@@ -16,7 +16,7 @@ git pull --rebase -q || { echo "BŁĄD: git pull"; exit 1; }
 [ -d .venv ] || python3 -m venv .venv || { echo "BŁĄD: brak python3-venv (sudo apt install python3-venv)"; exit 1; }
 .venv/bin/pip install -q --disable-pip-version-check curl_cffi playwright || { echo "BŁĄD: pip"; exit 1; }
 # robot używa zainstalowanego Google Chrome; Chromium pobiera tylko, gdy Chrome'a nie ma
-if ! command -v google-chrome >/dev/null && [ ! -f .venv/.chromium-ok ]; then
+if ! command -v google-chrome >/dev/null && ! command -v google-chrome-beta >/dev/null && [ ! -f .venv/.chromium-ok ]; then
   .venv/bin/playwright install chromium && touch .venv/.chromium-ok
 fi
 

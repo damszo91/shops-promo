@@ -60,26 +60,33 @@ class Fetch:
     real_browser = False
 
     def _real_page(self, warmup):
-        if not hasattr(self, "_pw"):
+        if getattr(self, "_launch_error", None):
+            raise RuntimeError(self._launch_error)
+        if not hasattr(self, "_ctx"):
             import os
             from playwright.sync_api import sync_playwright
-            self._pw, self._pages = sync_playwright().start(), {}
+            pw = sync_playwright().start()
             # bez znaczników „przeglądarka sterowana automatycznie”, po których sklepy rozpoznają roboty
             opts = dict(headless=bool(os.environ.get("SHOPS_HEADLESS")),
                         args=["--start-minimized", "--disable-blink-features=AutomationControlled"],
                         ignore_default_args=["--enable-automation"])
-            if os.environ.get("SHOPS_BROWSER_PATH"):
-                self._br = self._pw.chromium.launch(executable_path=os.environ["SHOPS_BROWSER_PATH"], **opts)
+            tries = ([{"executable_path": os.environ["SHOPS_BROWSER_PATH"]}] if os.environ.get("SHOPS_BROWSER_PATH") else []) \
+                + [{"channel": "msedge"}, {"channel": "chrome"}, {"channel": "chrome-beta"}, {}]   # Edge / Chrome / Chrome Beta / Chromium z Playwrighta
+            errors = []
+            for t in tries:
+                try:
+                    br = pw.chromium.launch(**t, **opts)
+                    log(f"  przeglądarka: {t.get('channel') or t.get('executable_path') or 'chromium'}")
+                    break
+                except Exception as e:
+                    errors.append(f"{t.get('channel') or t.get('executable_path') or 'chromium'}: {str(e).splitlines()[0][:200]}")
             else:
-                # Windows: Edge lub Chrome; Linux (laptop-serwer): Chromium pobrany przez „playwright install chromium”
-                for ch in ("msedge", "chrome", None):
-                    try:
-                        self._br = self._pw.chromium.launch(**({"channel": ch} if ch else {}), **opts)
-                        break
-                    except Exception:
-                        if ch is None:
-                            raise
-            self._ctx = self._br.new_context(locale="pl-PL")
+                pw.stop()
+                self._launch_error = "nie udało się uruchomić przeglądarki – " + " | ".join(errors)
+                log("  " + self._launch_error)
+                raise RuntimeError(self._launch_error)
+            self._pw, self._br, self._pages = pw, br, {}
+            self._ctx = br.new_context(locale="pl-PL")
         host = urllib.parse.urlparse(warmup).netloc
         if host not in self._pages:
             pg = self._ctx.new_page()
@@ -112,7 +119,7 @@ class Fetch:
         raise RuntimeError(last)
 
     def close(self):
-        if hasattr(self, "_pw"):
+        if hasattr(self, "_ctx"):
             for step in (self._ctx.close, self._br.close, self._pw.stop):
                 try:
                     step()
