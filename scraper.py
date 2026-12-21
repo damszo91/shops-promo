@@ -159,8 +159,10 @@ class Fetch:
                     break
             except Exception as e:
                 last = str(e)
+                # serwer zerwał połączenie (np. „HTTP/2 stream … reset”) – następna próba na nowym połączeniu
+                s = self.sessions[host] = creq.Session(impersonate="chrome")
             time.sleep(4 * (i + 1))
-        if last in ("HTTP 403", "HTTP 404", "HTTP 407"):
+        if last in ("HTTP 403", "HTTP 404", "HTTP 407") or "curl: (" in (last or ""):
             # część sklepów (np. CCC) odrzuca połączenie „jak Chrome”, a zwykłe przepuszcza
             log(f"    {last} – próbuję zwykłego połączenia")
             return self.get(url, referer=warmup, headers=headers, tries=1)
@@ -661,7 +663,7 @@ def scan_calz(f, shop, dept):
         k = html.find('"c_price"')
         start = html.rfind('"hits":[', 0, k) if k > 0 else -1
         if start < 0:
-            log("    brak produktów na stronie")
+            log("    brak przecenionych produktów na stronie (sklep chwilowo nie ma wyprzedaży?)")
             return
         hits = json_block(html, start + 7)
         m = re.search(r'"total":(\d+)', html[start:start + 3_000_000])
@@ -789,15 +791,22 @@ def scan_eobuwie(f, shop, dept):
             seen.add(m.group(1))
             new += 1
             g = lambda rx: (re.search(rx, t, re.S) or [None, None])[1]
-            current = num(g(r"Aktualna cena\s*</span>.*?<span[^>]*>\s*([\d\s.,]+)\s*</span>"))
+            # ceny czytamy z samego tekstu karty (bez znaczników) – odporne na drobne zmiany wyglądu strony
+            txt = re.sub(r"\s+", " ", htmllib.unescape(re.sub(r"<[^>]+>", " ", t)))
+            price = lambda label: num((re.search(label + r"\s*:?\s*(\d[\d\s]*[.,]\d{2})\s*zł", txt) or [None, None])[1])
+            current, regular, low30 = price("Aktualna cena"), price("Cena regularna"), price("Najniższa cena")
+            if page == 1 and new == 1:
+                i = txt.find("cena")
+                log(f"    przykładowa karta: {txt[max(0, i - 40):i + 160]!r}")
             title, desc = g(r'class="title"[^>]*>([^<]+)<') or "", g(r'class="description"[^>]*>([^<]+)<') or ""
             yield {
                 "url": shop["site"] + m.group(1),
                 "name": htmllib.unescape(f"{title.strip()} {desc.strip()}").strip(),
                 "image": htmllib.unescape(g(r'<img[^>]+src="([^"]+)"') or "") or None,
                 "current": current,
-                "regular": num(g(r"Cena regularna\s*<span[^>]*>\s*<span[^>]*>([^<]+)<")) or current,
-                "lowest30": num(g(r"Najniższa cena\s*<span[^>]*>\s*<span[^>]*>([^<]+)<")), "sizes": [],
+                # eobuwie liczy rabat od ceny regularnej, a gdy jej brak – od najniższej z 30 dni
+                "regular": max(x for x in (regular, low30, current) if x) if current else None,
+                "lowest30": low30, "sizes": [],
                 "best": is_best(" ".join(re.findall(r'class="badge-content"[^>]*>([^<]+)<', t))),
             }
         log(f"    strona {page}: {len(seen)} produktów")
@@ -900,15 +909,20 @@ def scan_deichmann(f, shop, dept):
             seen.add(m.group(1))
             new += 1
             g = lambda rx: (re.search(rx, t, re.S) or [None, None])[1]
-            selling = num(g(r'data-id="selling-price"[^>]*>\s*([\d\s.,]+)'))
-            regular = num(g(r"Cena regularna:</span>\s*<span[^>]*>([^<]+)<")) or selling
+            # ceny z samego tekstu karty (Deichmann wstawia między znaczniki komentarze <!---->)
+            txt = re.sub(r"\s+", " ", htmllib.unescape(re.sub(r"<[^>]+>", " ", t)))
+            sell_at = t.find('data-id="selling-price"')
+            sell_txt = re.sub(r"<[^>]+>", " ", t[sell_at:sell_at + 400]) if sell_at >= 0 else ""
+            selling = num((re.search(r"(\d[\d\s]*[.,]\d{2})", sell_txt) or [None, None])[1])
+            after = lambda label: num((re.search(label + r"\s*(\d[\d\s]*[.,]\d{2})", txt) or [None, None])[1])
+            regular = after("Cena regularna:") or selling
             brand, kind = g(r'class="brandname"[^>]*>([^<]+)<') or "", g(r'class="taglist"[^>]*>([^<]+)<') or ""
             p = {
                 "url": shop["site"] + m.group(1),
                 "name": htmllib.unescape(f"{brand.strip()} {kind.strip()}").strip(),
                 "image": g(r'<img[^>]+src="(https://asset\.deichmann\.com[^"]+)"'),
                 "current": selling, "regular": regular,
-                "lowest30": num(g(r"Najniższa cena:</span>\s*<span[^>]*>([^<]+)<")), "sizes": [],
+                "lowest30": after("Najniższa cena:"), "sizes": [],
                 "best": is_best(" ".join(re.findall(r'data-testid="([^"]+)"', t))),
             }
             if code and selling:
@@ -1180,9 +1194,11 @@ def scan_shop(f, shop):
 
     def add(p, label, best=False):
         nonlocal skipped, broken
-        if not p["url"] or not p["name"] or not p["current"] or not p["regular"]:
-            broken += 1
+        if not p["url"] or not p["name"] or not p["current"]:
+            broken += 1      # brak ceny/nazwy = robot nie umie odczytać karty
             return
+        if not p["regular"]:
+            return           # produkt bez obniżki (np. z listy bestsellerów) – pomijamy po cichu
         if p.pop("available", True) is False:      # wyprzedany – nie da się kupić
             skipped += 1
             return
