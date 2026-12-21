@@ -71,10 +71,14 @@ class Fetch:
             if os.environ.get("SHOPS_BROWSER_PATH"):
                 self._br = self._pw.chromium.launch(executable_path=os.environ["SHOPS_BROWSER_PATH"], **opts)
             else:
-                try:
-                    self._br = self._pw.chromium.launch(channel="msedge", **opts)
-                except Exception:
-                    self._br = self._pw.chromium.launch(channel="chrome", **opts)
+                # Windows: Edge lub Chrome; Linux (laptop-serwer): Chromium pobrany przez „playwright install chromium”
+                for ch in ("msedge", "chrome", None):
+                    try:
+                        self._br = self._pw.chromium.launch(**({"channel": ch} if ch else {}), **opts)
+                        break
+                    except Exception:
+                        if ch is None:
+                            raise
             self._ctx = self._br.new_context(locale="pl-PL")
         host = urllib.parse.urlparse(warmup).netloc
         if host not in self._pages:
